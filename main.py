@@ -2,7 +2,7 @@ import streamlit as st
 import json
 import sqlite3
 from scrape import scrape_website, clean_body_content, split_dom_content, extract_body_content
-from parse import parse_with_ai  # Changed from ollama to a generic AI call
+from parse import parse_with_ai
 
 # --- DATABASE SETUP ---
 def init_db():
@@ -26,17 +26,25 @@ def save_recipe_to_db(recipe_dict):
 def get_all_recipes():
     conn = sqlite3.connect("recipes_vault.db", check_same_thread=False)
     c = conn.cursor()
-    c.execute("SELECT data FROM recipes ORDER BY id DESC")
+    c.execute("SELECT name, data FROM recipes ORDER BY id DESC")
     rows = c.fetchall()
     conn.close()
-    return [json.loads(row[0]) for row in rows]
+    # Returns a list of tuples: (name, json_data)
+    return rows
+
+def delete_recipe_from_db(recipe_name):
+    conn = sqlite3.connect("recipes_vault.db", check_same_thread=False)
+    c = conn.cursor()
+    c.execute("DELETE FROM recipes WHERE name = ?", (recipe_name,))
+    conn.commit()
+    conn.close()
 
 init_db()
 
-# Page config - "centered" is often better for mobile reading
+# Page config
 st.set_page_config(page_title="AI Recipe Vault", page_icon="💾", layout="centered")
 
-# CSS to fix mobile button alignment
+# CSS for mobile optimization
 st.markdown("""
 <style>
     div.stButton > button { width: 100%; }
@@ -49,20 +57,29 @@ st.markdown("""
 # --- SIDEBAR ---
 with st.sidebar:
     st.header("Saved in Vault 🗄️")
-    saved_recipes = get_all_recipes()
+    saved_rows = get_all_recipes()
     
-    if not saved_recipes:
+    if not saved_rows:
         st.info("No recipes yet.")
     else:
-        for idx, saved in enumerate(saved_recipes):
-            if st.button(f"📖 {saved['recipe_name']}", key=f"vault_{idx}"):
-                st.session_state.current_recipe = saved
+        for idx, (name, data_str) in enumerate(saved_rows):
+            if st.button(f"📖 {name}", key=f"vault_{idx}"):
+                st.session_state.current_recipe = json.loads(data_str)
+
+    st.divider()
+    if st.button("⚠️ Clear Entire Vault"):
+        conn = sqlite3.connect("recipes_vault.db", check_same_thread=False)
+        conn.execute("DELETE FROM recipes")
+        conn.commit()
+        conn.close()
+        if "current_recipe" in st.session_state:
+            del st.session_state.current_recipe
+        st.rerun()
 
 # --- MAIN UI ---
 st.title("AI Recipe Vault 🥘")
 url = st.text_input("Paste Recipe URL:", placeholder="https://example.com/pasta")
 
-# Stack buttons on mobile, columns on desktop
 col1, col2 = st.columns([1, 1])
 
 with col1:
@@ -79,31 +96,40 @@ with col1:
 
 with col2:
     if "dom_content" in st.session_state:
-        if st.button("2. Extract & Save to Vault"):
+        if st.button("2. Extract & Save"):
             with st.spinner("AI is reading..."):
                 dom_chunks = split_dom_content(st.session_state.dom_content)
                 result_string = parse_with_ai(dom_chunks)
-        
-                data = json.loads(result_string) # Turn string back into Python dictionary
-        
-            if "error" in data:
-                st.error(f"AI Error: {data['error']}")
-            elif data.get("recipe_name"):
-                save_recipe_to_db(data)
-                st.session_state.current_recipe = data
-                st.success("Saved!")
-                st.rerun()
-            else:
-                st.warning("AI couldn't find a recipe in that text.")
+                
+                try:
+                    data = json.loads(result_string)
+                    if "error" in data:
+                        st.error(f"AI Error: {data['error']}")
+                    elif data.get("recipe_name"):
+                        save_recipe_to_db(data)
+                        st.session_state.current_recipe = data
+                        st.success("Saved!")
+                        st.rerun()
+                except Exception as e:
+                    st.error(f"Parsing Error: {e}")
 
 st.divider()
 
 # --- DISPLAY AREA ---
 if "current_recipe" in st.session_state:
     recipe = st.session_state.current_recipe
-    st.header(recipe.get("recipe_name", "Unknown"))
+    recipe_name = recipe.get("recipe_name", "Unknown")
     
-    # Use metrics that stack nicely
+    # Header and Delete Button side-by-side
+    head_col, del_col = st.columns([4, 1])
+    with head_col:
+        st.header(recipe_name)
+    with del_col:
+        if st.button("🗑️ Delete"):
+            delete_recipe_from_db(recipe_name)
+            del st.session_state.current_recipe
+            st.rerun()
+    
     m1, m2 = st.columns(2)
     m1.metric("Prep", recipe.get("prep_time", "N/A"))
     m2.metric("Cook", recipe.get("cook_time", "N/A"))
